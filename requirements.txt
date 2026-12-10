@@ -1,1 +1,4 @@
-mediapipe==0.10.9
+mediapipe
+python-osc
+zigpy
+bellows

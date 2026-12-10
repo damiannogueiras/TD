@@ -1,0 +1,10 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "td-mcp": {
+      "type": "local",
+      "command": ["npx", "-y", "touchdesigner-mcp-server@latest", "--stdio"],
+      "enabled": true
+    }
+  }
+}

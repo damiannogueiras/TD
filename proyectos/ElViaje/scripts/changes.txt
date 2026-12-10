@@ -1,0 +1,182 @@
+2.6.8
+ - make songInfo sending more reliable (TDA.py)
+ - add option buttons to TDA_IGNORE device
+
+2.6.7
+ - reconnect on any network setting change
+
+2.6.6
+ - externalize AbletonClipSlotExt
+
+2.6.5
+ - revert Rack device changes due to bad loading on some old projects
+ - improved error messages for install
+ - clean up clip info pars
+ - fix clip overcooking in abletonTrack
+ - add SetClipInfo function to abletonTrack (see wiki)
+ - fix clip slot error when changing from midi to no midi
+ - make Connect par affect abletonMapper and abletonRacks OSC
+
+2.6.4
+- eliminate int size error in OSC3
+- fix channel deletes in ableton components
+- fix updating of arrangement clips when new clips are added in Live
+- fix bad OSC ports on load in Max Devices
+- fix file descriptor problem on mac by using selectors
+- fix some craziness in rack in/out controls
+
+2.6.3
+- increase buffer memory for OSC
+- improve error reporting for OSC messages
+- fix single frame error on arrangement clips when there is no playing clip
+
+2.6.2
+- make separate MPE and non-MPE MIDI devices
+- add default pitchbend channel to abletonMIDI component
+- fix track color when disconnected
+- force connecting dialog to stay on cursor monitor
+
+2.6.1
+- update TDA_MIDI and TDA_IGNORE_MIDI m4l devices to use MPE
+
+2.6.0
+- fix long cooks in abletonTrack when a Live set is very long
+- add arrangement clip info to abletonTrack output CHOP
+- fix lingering errors on Update All Components
+- fix demo for new "auto filter legacy"
+- externalize AbletonTrackExt (in clipSlot and chain also)
+- add record arm toggle to abletonTrack 
+- add looping info to clips
+
+2.5.5
+- alter OSC3 for bigger buffer size and better error handling
+
+
+2.5.4
+- fix changes.py -> changes.txt
+- delete all channels in abletonRack when device is not connected
+- abletonSong last_started_scene updates on multiple triggers of the same scene
+
+2.5.3
+- Ableton Component's sendOSC functions no longer work when Connect parameter is False
+- Firing an empty clip slot (from abletonClipSlot component) on a record-armed track will start recording a new clip.
+
+2.5.2
+- fix adding of max devices for Live 12
+- fix bad updating of LOMpars with main/master
+
+2.5.1
+- fix issue disconnecting clients in tda.py
+- fix issue with master/main tracks in TDAbletonExt
+- fix issue with master/main tracks in TDAbletonCompBaseExt
+- begin to externalize scripts into TouchDesigner/scripts folder
+- Change samples folder to 11+
+
+2.5
+- change "Master" track to "Main" track for Live 12+
+    - BACKWARDS COMPATIBILITY for Live 12+: SongInfo['tracks']['# Master Track #'] will now be ...['# Main Track #']
+- Fix bug when adding TDA_Master
+- Address some crash problems in the console
+- clear SongInfo when not connected
+- fix Connected status in odd cases where listeners are added without Live connection
+- clean up timing callbacks after connecting
+    
+2.4
+- fix pitch bend transmission
+- add Supress Popup Dialogs feature on tdAbleton master
+- clean up expressions in clipSlot and track constantDefaults
+
+2.3
+- Add Change Global OP Shortcut utility for multiple instances
+
+2.2.1
+- Fix par defaults on tdAbletonPackage and tdAbleton master
+
+2.2.0
+- display playing aclip info in abletonTrack parameters
+- update demo set with colors for testing color features
+- fix help on TDA_Master time button
+- RunRemoteCode functions will no longer work when Listen Only is set on tdaMaster component. This can be overridden with an "overrideListenOnly=True" argument.
+- fix occasional error on update by turning off cooking for less time 
+- update will attempt to do a raw clone before failing
+- failed update will open the wiki and raise an exception
+- add "Back To Arrangement" toggle on abletonSong - return tracks to arrangement control
+- fix problem with stripping prefix segments in abletonSong
+
+2.1.0
+- install TDA to User Library, delete old remote script in Live installation
+- fix tooltip for TDA_Master time broadcaster
+- minor tweaks to TDAbletonBaseCompExt to better handle loading errors
+
+2.0.3
+- fix bug where moving a cuepoint disconnects it from name change updates
+
+2.0.2
+- change connected status of comps in package
+- fix bug on rename scene
+- fix bug where clip trigger quantization resets
+- change quantize names to names
+
+2.0.1
+- fix issue renaming cuepoints in Live
+
+2.0
+- abletonTrack
+    - arrangement clip features
+- console fixes
+- abletonValueListener 
+    - Output String Value par
+    - Allow LOM expression additions when following selection
+- Live 11+ only
+- tdAbleton component
+    - Show Connecting Dialog par 
+- abletonSong
+    - Clip Trigger Quantization par
+- abletonRack
+    - 16 macros instead of 8
+    - Macro variation parameters
+
+1.50
+- Get install files from Live 9 & 10 folder
+
+1.33
+- Node Error On Disconnect par to suppress error flags
+- Automatic load Live session options on Utilities page
+- Better handling of multiple plugins with same name on a single track/chain. GOTCHA: if you rearrange their order, TDAbleton may get confused.
+- Python uses dict instead of OrderedDict everywhere
+- BACKWARDS COMPATIBILITY WARNING in abletonSong cuepoint callbacks: cuePointNum now holds index into cuepoint table DAT output.
+
+1.32
+- MIDI note/cc ranger pulses
+- exporter for toxes
+
+1.31b
+- deal with beta folders in preferences
+
+1.30b
+- fix problems with midi note splitting
+- side-by-side install for beta versions
+
+1.30
+-Python 3 compatibility
+-update clip notes system for Live 11
+-discontinue abletonLog comp
+-fix default range par positions on abletonMIDI
+-Print device dict on not found. also use isLoadable and remove .amxd when looking for devices in TDA.py
+-Move console and ping to utilities page
+-Remove IP display in TDA_Master (Ableton ruined that for us)
+-fixed hasattr checks in TDA
+
+1.28
+scrollable console
+abletonMIDI split touching notes
+numerator/denominator 
+(ableton values updated when auto-sync re-enabled)
+ignoreErrors on setListener
+Color and Clip Color on track, chain, clipslot
+backwards compatibility: clip # in osc
+Disconnect before update all
+
+1.27
+allow "Custom" Live Install
+
