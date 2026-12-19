@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vibe-UI Basic - IMG5008</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; background: rgba(0,0,0,0) !important; overflow: hidden; }
+    canvas { display: block; background: transparent; }
+  </style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<script>
+
+// ─── TD Communication [immutable] ────────────────────────────────────────────
+const TD_OUTPUT_URL = 'http://localhost:9980/output';
+window._tdInput = {};
+window._tdPush = function(channels) { window._tdInput = channels; };
+
+const Output = (() => {
+  let _values = {}, _last = '';
+  return {
+    set(k, v)   { _values[k] = v; },
+    setAll(obj) { Object.assign(_values, obj); },
+    clear()     { _values = {}; },
+    _flush() {
+      const s = JSON.stringify(_values);
+      if (s === _last) return; _last = s;
+      fetch(TD_OUTPUT_URL, { method:'POST', headers:{'Content-Type':'text/plain'}, body:s }).catch(()=>{});
+    }
+  };
+})();
+
+// ─── Color families [editable] ───────────────────────────────────────────────
+const ROSE  = { fill:'#e88da3', track:'#f5d0d9', dim:'#fbedf0', text:'#8a3048', btn_off:'#f5d0d9', btn_txt:'#b0506a' };
+const AMBER = { fill:'#e8a94e', track:'#f5dfba', dim:'#fdf3e4', text:'#7a5520', btn_off:'#f5dfba', btn_txt:'#9a7030' };
+const TEAL  = { fill:'#5cc5a8', track:'#beead9', dim:'#e6f7f0', text:'#2a6e55', btn_off:'#beead9', btn_txt:'#3a8868' };
+
+// ─── Layout constants [editable] ─────────────────────────────────────────────
+const NCOLS    = 8;    // columns
+const K_ROWS   = 1;    // knob rows
+const SL_ROWS  = 2;    // (reference only; slider count is fixed at 12 for this layout)
+const MOM_ROWS = 0;    // momentary rows
+const TOG_ROWS = 1;    // toggle rows
+
+const KNOB_R    = 26;
+const SL_W      = 32;
+const BW_MAX    = 110;
+const BH        = 36;
+const MARGIN    = 12;
+const MARGIN_BOT = 12;
+const BTN_GAP   = 8;
+const PAD       = 24;
+const KNOB_SENS = 150;
+
+const ARC_START = 3 * Math.PI / 4;
+const ARC_RANGE = 3 * Math.PI / 2;
+
+// ─── State ───────────────────────────────────────────────────────────────────
+const knobs     = [];
+const sliderVal = [];
+const pads      = [];
+const toggles   = [];
+
+let activeEl      = null;
+let setupDone     = false;
+let prevTdSelect  = 0;
+let currentCh     = {};
+
+// ─── Helpers [immutable] ─────────────────────────────────────────────────────
+function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+
+function getLayoutConfig() {
+  const nCols     = NCOLS;
+  const kRows     = K_ROWS;
+  const togRows   = TOG_ROWS;
+
+  const knobCount   = kRows * nCols;          // 8
+  const sliderCount = 12;                     // 4 (row A) + 8 (row B)
+  const padCount    = 2;
+  const toggleCount = togRows * nCols;        // 8
+  const momCount    = 0;
+
+  return {
+    nCols, kRows, togRows,
+    knobCount, sliderCount, padCount, toggleCount, momCount,
+    knobLabels:   Array.from({ length: knobCount },   (_, i) => `K${i + 1}`),
+    sliderLabels: Array.from({ length: sliderCount }, (_, i) => `S${i + 1}`),
+    padLabels:    Array.from({ length: padCount },    (_, i) => `P${i + 1}`),
+    togLabels:    Array.from({ length: toggleCount }, (_, i) => `T${i + 1}`),
+    momLabels:    []
+  };
+}
+
+function ensureArraySize(arr, size, fillValue) {
+  while (arr.length < size) arr.push(typeof fillValue === 'function' ? fillValue() : (typeof fillValue === 'object' ? JSON.parse(JSON.stringify(fillValue)) : fillValue));
+  if (arr.length > size) arr.length = size;
+}
+
+function syncStateForLayout(cfg) {
+  ensureArraySize(knobs, cfg.knobCount, 0.5);
+  ensureArraySize(sliderVal, cfg.sliderCount, 0.5);
+  // pads: ensure size with {x:0.5,y:0.5}
+  while (pads.length < cfg.padCount) pads.push({ x: 0.5, y: 0.5 });
+  if (pads.length > cfg.padCount) pads.length = cfg.padCount;
+  ensureArraySize(toggles, cfg.toggleCount, false);
+
+  if (!activeEl) return;
+  if (activeEl.type === 'knob' && activeEl.index >= cfg.knobCount) activeEl = null;
+  else if (activeEl.type === 'slider' && activeEl.index >= cfg.sliderCount) activeEl = null;
+  else if (activeEl.type === 'pad' && activeEl.index >= cfg.padCount) activeEl = null;
+  else if (activeEl.type === 'tog' && activeEl.index >= cfg.toggleCount) activeEl = null;
+}
+
+function rrect(ctx, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// ─── Layout [immutable] ──────────────────────────────────────────────────────
+function getLayout(W, H, cfg = getLayoutConfig()) {
+  const EDGE_MARGIN = 12;
+  const sidePad = Math.max(44, KNOB_R + 12);
+  let colGap = 0;
+  let firstColX = W * 0.5;
+  if (cfg.nCols > 1) {
+    const maxSpan = Math.max(0, W - sidePad * 2);
+    colGap = Math.min(140, maxSpan / (cfg.nCols - 1));
+    const span = colGap * (cfg.nCols - 1);
+    firstColX = (W - span) * 0.5;
+  }
+
+  const rawBw = Math.max(42, Math.min(BW_MAX, cfg.nCols > 1 ? colGap - 12 : W - 60));
+  const maxBwFromEdges = Math.max(42, 2 * (firstColX - EDGE_MARGIN));
+  const bw = Math.min(rawBw, maxBwFromEdges);
+  const cols = [];
+  if (cfg.nCols === 1) cols.push(W * 0.5);
+  else for (let i = 0; i < cfg.nCols; i++) cols.push(firstColX + i * colGap);
+
+  // Knobs — top band
+  const kr = [];
+  for (let i = 0; i < cfg.nCols; i++) {
+    const cx = cols[i], cy = MARGIN + KNOB_R;
+    kr.push({ cx, cy, r: KNOB_R, name: cfg.knobLabels[i] });
+  }
+  const knobBottom = MARGIN + KNOB_R * 2;
+
+  // Toggles — bottom band
+  const togBlockH = cfg.toggleCount > 0 ? (cfg.togRows * BH + (cfg.togRows - 1) * BTN_GAP) : 0;
+  const togBlockTop = cfg.toggleCount > 0 ? (H - MARGIN_BOT - togBlockH) : (H - MARGIN_BOT);
+  const tr = [];
+  for (let r = 0; r < cfg.togRows; r++)
+    for (let c = 0; c < cfg.nCols; c++) {
+      const cx = cols[c], yy = togBlockTop + r * (BH + BTN_GAP);
+      tr.push({ x: cx - bw / 2, y: yy, w: bw, h: BH, cx, cy: yy + BH / 2, name: cfg.togLabels[r * cfg.nCols + c] });
+    }
+
+  // Sliders — two rows (A: band2, B: band4), all equal height
+  const sliderAreaTop = knobBottom + 12;
+  const sliderAreaBottom = togBlockTop - 12;
+  const rowGap = 10;
+  const rowH = Math.max(78, (sliderAreaBottom - sliderAreaTop - rowGap) / 2);
+  const rowA_top = sliderAreaTop;
+  const rowB_top = rowA_top + rowH + rowGap;
+
+  const sr = [];
+  // Row A: cols 0,1,6,7
+  const rowACols = [0, 1, 6, 7];
+  for (let i = 0; i < rowACols.length; i++) {
+    const cIdx = rowACols[i];
+    const cx = cols[cIdx];
+    sr.push({ x: cx - SL_W / 2, y: rowA_top, w: SL_W, h: rowH, cx, cy: rowA_top + rowH / 2, name: cfg.sliderLabels[sr.length] });
+  }
+  // Row B: all cols
+  for (let i = 0; i < cfg.nCols; i++) {
+    const cx = cols[i];
+    sr.push({ x: cx - SL_W / 2, y: rowB_top, w: SL_W, h: rowH, cx, cy: rowB_top + rowH / 2, name: cfg.sliderLabels[sr.length] });
+  }
+
+  // Pads — row A, spanning cols 2-3 and 4-5
+  const padW = Math.max(60, colGap * 2 - 16);
+  const pr = [];
+  const pad1cx = (cols[2] + cols[3]) / 2;
+  pr.push({ x: pad1cx - padW / 2, y: rowA_top, w: padW, h: rowH, cx: pad1cx, cy: rowA_top + rowH / 2, name: cfg.padLabels[0] });
+  const pad2cx = (cols[4] + cols[5]) / 2;
+  pr.push({ x: pad2cx - padW / 2, y: rowA_top, w: padW, h: rowH, cx: pad2cx, cy: rowA_top + rowH / 2, name: cfg.padLabels[1] });
+
+  return { knobs: kr, sliders: sr, pads: pr, momBtns: [], togBtns: tr, W, H, cfg };
+}
+
+// ─── Drawing: background [editable] ──────────────────────────────────────────
+function drawBg(ctx, W, H) {
+  const g = ctx.createLinearGradient(0, 0, W * 0.4, H);
+  g.addColorStop(0, '#fdf5f8');
+  g.addColorStop(0.5, '#fdfcf5');
+  g.addColorStop(1, '#f2faf6');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+
+// ─── Drawing: control label [editable] ───────────────────────────────────────
+function drawControlLabel(ctx, name, cx, bottomY, fam) {
+  ctx.font = '600 9px "Segoe UI", Tahoma, sans-serif';
+  ctx.fillStyle = fam.text;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillText(name, cx, bottomY + 3);
+}
+
+// ─── Drawing: knob (dial style) [editable] ───────────────────────────────────
+function drawKnob(ctx, c, val, fam, active) {
+  const { cx, cy, r } = c;
+  const innerR = r * 0.6;
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = fam.dim;
+  ctx.fill();
+
+  if (val > 0.005) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, r - 2, ARC_START, ARC_START + clamp01(val) * ARC_RANGE);
+    ctx.closePath();
+    ctx.fillStyle = active ? fam.fill : fam.track;
+    ctx.fill();
+  }
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, innerR, 0, Math.PI * 2);
+  ctx.fillStyle = '#fff';
+  ctx.fill();
+  ctx.strokeStyle = fam.track;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.font = '700 9px "Segoe UI", Tahoma, sans-serif';
+  ctx.fillStyle = fam.text;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(val.toFixed(2), cx, cy);
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.strokeStyle = active ? fam.fill : fam.track;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  drawControlLabel(ctx, c.name, cx, cy + r, fam);
+}
+
+// ─── Drawing: vertical fader [editable] ──────────────────────────────────────
+function drawVFader(ctx, c, val, fam, active) {
+  const tw     = 16;
+  const topPad = 34;
+  const botPad = 8;
+  const trackTop = c.y + topPad;
+  const trackH   = Math.max(tw + 2, c.h - topPad - botPad);
+  const cx       = c.cx;
+  const thumbR   = tw / 2;
+  const travel   = Math.max(1, trackH - tw);
+  const thumbY   = trackTop + thumbR + (1 - clamp01(val)) * travel;
+  const fillH    = (trackTop + trackH - thumbR) - thumbY;
+
+  rrect(ctx, cx - tw / 2, trackTop, tw, trackH, tw / 2);
+  ctx.fillStyle = fam.dim;
+  ctx.fill();
+
+  if (fillH > 1) {
+    ctx.save();
+    rrect(ctx, cx - tw / 2, trackTop, tw, trackH, tw / 2);
+    ctx.clip();
+    ctx.fillStyle = active ? fam.fill : fam.track;
+    ctx.fillRect(cx - tw / 2, trackTop + trackH - fillH, tw, fillH);
+    ctx.restore();
+  }
+
+  ctx.strokeStyle = fam.track;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([2, 2]);
+  ctx.beginPath();
+  ctx.moveTo(cx - tw / 2 + 3, trackTop + trackH / 2);
+  ctx.lineTo(cx + tw / 2 - 3, trackTop + trackH / 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  rrect(ctx, cx - tw / 2, trackTop, tw, trackH, tw / 2);
+  ctx.strokeStyle = fam.track;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, thumbY, tw / 2, 0, Math.PI * 2);
+  ctx.fillStyle = fam.fill;
+  ctx.fill();
+  if (active) { ctx.strokeStyle = fam.text; ctx.lineWidth = 2; ctx.stroke(); }
+
+  const labelY = Math.max(trackTop + tw + 6, Math.min(trackTop + trackH - 5, thumbY));
+  ctx.font = '600 9px "Segoe UI", Tahoma, sans-serif';
+  ctx.fillStyle = active ? fam.text : fam.btn_txt;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(val.toFixed(2), cx + tw / 2 + 4, labelY);
+
+  ctx.font = '600 9px "Segoe UI", Tahoma, sans-serif';
+  ctx.fillStyle = fam.text;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  ctx.fillText(c.name, cx, trackTop - 10);
+}
+
+// ─── Drawing: pad (XY) [editable] ────────────────────────────────────────────
+function drawPad(ctx, c, val, fam, active) {
+  const { x, y, w, h, cx, name } = c;
+  rrect(ctx, x, y, w, h, 8);
+  ctx.fillStyle = fam.dim;
+  ctx.fill();
+  rrect(ctx, x, y, w, h, 8);
+  ctx.strokeStyle = fam.track;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // dashed crosshair
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = fam.track;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cx, y + 4);
+  ctx.lineTo(cx, y + h - 4);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x + 4, y + h / 2);
+  ctx.lineTo(x + w - 4, y + h / 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // dot
+  const dx = x + clamp01(val.x) * w;
+  const dy = y + (1 - clamp01(val.y)) * h;
+  ctx.beginPath();
+  ctx.arc(dx, dy, 6, 0, Math.PI * 2);
+  ctx.fillStyle = fam.fill;
+  ctx.fill();
+  if (active) { ctx.strokeStyle = fam.text; ctx.lineWidth = 2; ctx.stroke(); }
+
+  // label
+  ctx.font = '600 9px "Segoe UI", Tahoma, sans-serif';
+  ctx.fillStyle = fam.text;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  ctx.fillText(name, cx, y - 2);
+}
+
+// ─── Drawing: toggle button [editable] ───────────────────────────────────────
+function drawToggle(ctx, c, on, fam, active) {
+  const lit = on || (active && activeEl?.type === 'tog' && activeEl.index === c._i);
+
+  rrect(ctx, c.x, c.y, c.w, c.h, 7);
+  ctx.fillStyle = lit ? fam.fill : fam.btn_off;
+  ctx.fill();
+  rrect(ctx, c.x, c.y, c.w, c.h, 7);
+  ctx.strokeStyle = lit ? fam.text : fam.track;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(c.x + 13, c.cy, 3.5, 0, Math.PI * 2);
+  ctx.fillStyle = on ? '#fff' : fam.track;
+  ctx.fill();
+
+  ctx.font = '700 11px "Segoe UI", Tahoma, sans-serif';
+  ctx.fillStyle = lit ? '#fff' : fam.btn_txt;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(c.name, c.cx + 5, c.cy);
+}
+
+// ─── Slider value from Y position [must match drawVFader geometry] ───────────
+function sliderValFromY(py, sl) {
+  const topPad = 34, botPad = 8, tw = 16;
+  const thumbR   = tw / 2;
+  const trackTop = sl.y + topPad;
+  const trackH   = Math.max(tw + 2, sl.h - topPad - botPad);
+  const travelTop = trackTop + thumbR;
+  const travelBot = trackTop + trackH - thumbR;
+  return clamp01(1 - (py - travelTop) / Math.max(1, travelBot - travelTop));
+}
+
+// ─── Pad value from X/Y position ─────────────────────────────────────────────
+function padValFromXY(px, py, pad) {
+  return {
+    x: clamp01((px - pad.x) / Math.max(1, pad.w)),
+    y: clamp01(1 - (py - pad.y) / Math.max(1, pad.h))
+  };
+}
+
+// ─── Hit testing [immutable] ─────────────────────────────────────────────────
+function hitCircle(px, py, c) {
+  const dx = px - c.cx, dy = py - c.cy;
+  return dx * dx + dy * dy <= (c.r + 5) * (c.r + 5);
+}
+function hitRect(px, py, r) {
+  return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+}
+
+// ─── Pointer logic [immutable] ───────────────────────────────────────────────
+function pointerDown(px, py, layout) {
+  const cfg = getLayoutConfig();
+  for (let i = 0; i < layout.knobs.length; i++)
+    if (hitCircle(px, py, layout.knobs[i]) && currentCh[cfg.knobLabels[i]] == null) {
+      activeEl = { type:'knob', index:i, startY:py, startVal:knobs[i] }; return;
+    }
+  for (let i = 0; i < layout.sliders.length; i++)
+    if (hitRect(px, py, layout.sliders[i]) && currentCh[cfg.sliderLabels[i]] == null) {
+      activeEl = { type:'slider', index:i };
+      sliderVal[i] = sliderValFromY(py, layout.sliders[i]); return;
+    }
+  for (let i = 0; i < layout.pads.length; i++) {
+    const labelX = cfg.padLabels[i] + 'X';
+    if (hitRect(px, py, layout.pads[i]) && currentCh[labelX] == null) {
+      activeEl = { type:'pad', index:i };
+      pads[i] = padValFromXY(px, py, layout.pads[i]); return;
+    }
+  }
+  for (let i = 0; i < layout.togBtns.length; i++)
+    if (hitRect(px, py, layout.togBtns[i]) && currentCh[cfg.togLabels[i]] == null) {
+      activeEl = { type:'tog', index:i }; return;
+    }
+}
+
+function pointerMove(px, py, layout) {
+  if (!activeEl) return;
+  if (activeEl.type === 'knob') {
+    knobs[activeEl.index] = clamp01(activeEl.startVal + (activeEl.startY - py) / KNOB_SENS);
+  } else if (activeEl.type === 'slider') {
+    sliderVal[activeEl.index] = sliderValFromY(py, layout.sliders[activeEl.index]);
+  } else if (activeEl.type === 'pad') {
+    pads[activeEl.index] = padValFromXY(px, py, layout.pads[activeEl.index]);
+  }
+}
+
+function pointerUp() {
+  if (!activeEl) return;
+  if (activeEl.type === 'tog') toggles[activeEl.index] = !toggles[activeEl.index];
+  activeEl = null;
+}
+
+// ─── Mouse setup [immutable] ─────────────────────────────────────────────────
+function getMouse(e) {
+  const r = e.target.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * e.target.width / r.width,
+           y: (e.clientY - r.top)  * e.target.height / r.height };
+}
+
+function runSetup(ctx, canvas) {
+  if (setupDone) return; setupDone = true;
+  syncStateForLayout(getLayoutConfig());
+  canvas.addEventListener('mousedown', e => {
+    const p = getMouse(e);
+    const cfg = getLayoutConfig();
+    pointerDown(p.x, p.y, getLayout(canvas.width, canvas.height, cfg));
+  });
+  canvas.addEventListener('mousemove', e => {
+    const p = getMouse(e);
+    const cfg = getLayoutConfig();
+    pointerMove(p.x, p.y, getLayout(canvas.width, canvas.height, cfg));
+  });
+  canvas.addEventListener('mouseup',   () => pointerUp());
+  canvas.addEventListener('mouseleave',() => pointerUp());
+}
+
+// ─── Draw frame [editable] ───────────────────────────────────────────────────
+function runDraw(ctx, canvas, channels) {
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const cfg = getLayoutConfig();
+  syncStateForLayout(cfg);
+  const layout = getLayout(W, H, cfg);
+  currentCh = channels || {};
+
+  // TD pointer [immutable]
+  const tdSel = channels.td_lselect ?? 0;
+  const tdU   = channels.td_u ?? -1;
+  const tdV   = channels.td_v ?? -1;
+  if (tdU >= 0 && tdV >= 0) {
+    const px = tdU * W, py = (1 - tdV) * H;
+    if      (tdSel >= 0.5 && prevTdSelect < 0.5) pointerDown(px, py, layout);
+    else if (tdSel >= 0.5)                        pointerMove(px, py, layout);
+    else if (prevTdSelect >= 0.5)                 pointerUp();
+  }
+  prevTdSelect = tdSel;
+
+  // TD value overrides
+  for (let i = 0; i < cfg.knobCount; i++) {
+    const ch = channels[cfg.knobLabels[i]];
+    if (ch != null) knobs[i] = clamp01(ch);
+  }
+  for (let i = 0; i < cfg.sliderCount; i++) {
+    const ch = channels[cfg.sliderLabels[i]];
+    if (ch != null) sliderVal[i] = clamp01(ch);
+  }
+  for (let i = 0; i < cfg.padCount; i++) {
+    const chX = channels[cfg.padLabels[i] + 'X'];
+    const chY = channels[cfg.padLabels[i] + 'Y'];
+    if (chX != null) pads[i].x = clamp01(chX);
+    if (chY != null) pads[i].y = clamp01(chY);
+  }
+  for (let i = 0; i < cfg.toggleCount; i++) {
+    const ch = channels[cfg.togLabels[i]];
+    if (ch != null) toggles[i] = (ch >= 0.5);
+  }
+
+  // Background
+  drawBg(ctx, W, H);
+
+  // Knobs — rows cycle ROSE / AMBER / TEAL
+  const knobFams = [ROSE, AMBER, TEAL];
+  for (let i = 0; i < cfg.knobCount; i++) {
+    const isActive = activeEl?.type === 'knob' && activeEl.index === i;
+    drawKnob(ctx, layout.knobs[i], knobs[i], knobFams[Math.floor(i / cfg.nCols) % 3], isActive);
+  }
+
+  // Sliders — AMBER
+  for (let i = 0; i < cfg.sliderCount; i++) {
+    const isActive = activeEl?.type === 'slider' && activeEl.index === i;
+    drawVFader(ctx, layout.sliders[i], sliderVal[i], AMBER, isActive);
+  }
+
+  // Pads — TEAL
+  for (let i = 0; i < cfg.padCount; i++) {
+    const isActive = activeEl?.type === 'pad' && activeEl.index === i;
+    drawPad(ctx, layout.pads[i], pads[i], TEAL, isActive);
+  }
+
+  // Toggles — TEAL
+  for (let i = 0; i < cfg.toggleCount; i++) {
+    layout.togBtns[i]._i = i;
+    const isActive = activeEl?.type === 'tog' && activeEl.index === i;
+    drawToggle(ctx, layout.togBtns[i], toggles[i], TEAL, isActive);
+  }
+
+  // Output [immutable]
+  const next = {};
+  for (let i = 0; i < cfg.knobCount; i++) next[cfg.knobLabels[i]] = knobs[i];
+  for (let i = 0; i < cfg.sliderCount; i++) next[cfg.sliderLabels[i]] = sliderVal[i];
+  for (let i = 0; i < cfg.padCount; i++) {
+    next[cfg.padLabels[i] + 'X'] = pads[i].x;
+    next[cfg.padLabels[i] + 'Y'] = pads[i].y;
+  }
+  for (let i = 0; i < cfg.toggleCount; i++) next[cfg.togLabels[i]] = toggles[i] ? 1 : 0;
+  Output.clear();
+  Output.setAll(next);
+}
+
+// ─── Engine loop [immutable] ─────────────────────────────────────────────────
+(() => {
+  const canvas = document.getElementById('canvas');
+  const ctx    = canvas.getContext('2d');
+  let lastResX = null, lastResY = null;
+
+  function applyResolution(w, h) {
+    canvas.width  = w; canvas.height = h;
+    canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
+    lastResX = w; lastResY = h;
+    runSetup(ctx, canvas);
+  }
+
+  applyResolution(1280, 720);
+
+  function loop() {
+    const channels = window._tdInput || {};
+    const resX = channels.td_resX, resY = channels.td_resY;
+    if (resX && resY && (resX !== lastResX || resY !== lastResY))
+      applyResolution(resX, resY);
+
+    runDraw(ctx, canvas, channels);
+    Output._flush();
+    requestAnimationFrame(loop);
+  }
+
+  requestAnimationFrame(loop);
+})();
+
+</script>
+</body>
+</html>
