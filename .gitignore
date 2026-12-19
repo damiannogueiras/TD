@@ -11,3 +11,6 @@ __pycache__/
 .DS_Store
 zigbee.db
 train/*.zip
+
+# repo canónico de herramientas (submodule)
+.herramientas.git/
