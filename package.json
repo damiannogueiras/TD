@@ -1,5 +1,5 @@
 {
   "dependencies": {
-    "touchdesigner-mcp-server": "^2.0.0"
+    "touchdesigner-mcp-server": "2.3.0"
   }
 }

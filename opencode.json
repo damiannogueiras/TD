@@ -3,7 +3,8 @@
   "mcp": {
     "td-mcp": {
       "type": "local",
-      "command": ["npx", "-y", "touchdesigner-mcp-server@latest", "--stdio"],
+      "command": ["npx", "--no-install", "touchdesigner-mcp-server", "--stdio"],
+      "cwd": "/Users/mini/Damian/TD",
       "enabled": true
     }
   }
