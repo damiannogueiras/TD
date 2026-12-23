@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mando Danza</title>
+  <style>
+    /* El canvas ocupa toda la ventana y deja transparente el fondo para TouchDesigner. */
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; background: rgba(0,0,0,0) !important; overflow: hidden; }
+    canvas { display: block; background: transparent; }
+  </style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<script>
+// Esta página dibuja los controles y permite manejarlos con el ratón o con
+// canales de TouchDesigner. Los valores actuales se envían de vuelta a TD.
+
+// ─── Comunicación con TouchDesigner [no modificar] ───────────────────────────
+const TD_OUTPUT_URL = 'http://localhost:9980/output';
+// TD puede inyectar aquí sus canales mediante _tdPush.
+window._tdInput = {};
+window._tdPush = function(channels) { window._tdInput = channels; };
+
+// Acumula los canales de salida y solo hace una petición cuando cambian.
+const Output = (() => {
+  let _values = {}, _last = '';
+  let _inFlight = false, _retryAt = 0, _retryDelay = 500, _errorReported = false;
+  return {
+    set(k, v)   { _values[k] = v; },
+    setAll(obj) { Object.assign(_values, obj); },
+    clear()     { _values = {}; },
+    _flush() {
+      const s = JSON.stringify(_values);
+      if (s === _last || _inFlight || Date.now() < _retryAt) return;
+      _inFlight = true;
+      fetch(TD_OUTPUT_URL, { method:'POST', headers:{'Content-Type':'text/plain'}, body:s })
+        .then(response => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          _last = s;
+          _retryDelay = 500;
+          _errorReported = false;
+        })
+        .catch(error => {
+          _retryAt = Date.now() + _retryDelay;
+          _retryDelay = Math.min(_retryDelay * 2, 5000);
+          if (!_errorReported) {
+            console.error('[mando_danza] No se pudieron enviar los controles a TouchDesigner:', error);
+            _errorReported = true;
+          }
+        })
+        .finally(() => { _inFlight = false; });
+    }
+  };
+})();
+
+// ─── Familias de color [editable] ────────────────────────────────────────────
+// Cada familia define colores para el valor, la pista, el fondo y el texto.
+const ROSE  = { fill:'#e88da3', track:'#f5d0d9', dim:'#fbedf0', text:'#8a3048', btn_off:'#f5d0d9', btn_txt:'#b0506a' };
+const AMBER = { fill:'#e8a94e', track:'#f5dfba', dim:'#fdf3e4', text:'#7a5520', btn_off:'#f5dfba', btn_txt:'#9a7030' };
+const TEAL  = { fill:'#5cc5a8', track:'#beead9', dim:'#e6f7f0', text:'#2a6e55', btn_off:'#beead9', btn_txt:'#3a8868' };
+
+// ─── Canales y constantes de distribución [editable] ─────────────────────────
+// Una sola columna centrada: botón ON/OFF con estado, fader 0..1 y toggle de pulso.
+const CANAL_MOM   = 'M1';  // Estado ON/OFF del botón (reflejo de td_lampara)
+const CANAL_CLICK = 'M2';  // Pulso al pulsar el botón ON/OFF (acciona on u off)
+const CANAL_FADER = 'S1';  // Fader normalizado 0..1
+const CANAL_PULSO = 'T1';  // Toggle que emite un pulso de 1 en cada pulsación
+
+const MARGIN        = 24;
+const BTN_H         = 64;
+const BTN_GAP       = 18;
+const BTN_W_MAX     = 240;
+const FADER_TRACK_W = 20;
+const FADER_TOP_PAD = 40;
+const FADER_BOT_PAD = 24;
+const PULSE_MS      = 120;  // Duración del pulso de T1 (visible para TD a 30/60 fps)
+
+// ─── Estado de los controles ─────────────────────────────────────────────────
+let momOn       = false;
+let faderVal    = 0.5;
+let togState    = false;
+let clickUntil  = 0;
+let pulseUntil  = 0;
+let activeEl    = null;   // 'mom' | 'fader' | 'tog'
+let setupDone   = false;
+let prevTdSelect = 0;
+let currentCh   = {};
+
+// ─── Funciones auxiliares ────────────────────────────────────────────────────
+function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+
+// Construye el trazado de un rectángulo con esquinas redondeadas.
+function rrect(ctx, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function hitRect(px, py, r) {
+  return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+}
+
+// ─── Cálculo de distribución ─────────────────────────────────────────────────
+// Devuelve los rectángulos de los tres controles en una única columna centrada.
+function getLayout(W, H) {
+  const cx = W * 0.5;
+  const bw = Math.max(80, Math.min(BTN_W_MAX, W - MARGIN * 2));
+  const bx = cx - bw / 2;
+
+  const mom = { x:bx, y:MARGIN, w:bw, h:BTN_H, cx, cy:MARGIN + BTN_H / 2, name:CANAL_MOM };
+  const togY = H - MARGIN - BTN_H;
+  const tog = { x:bx, y:togY, w:bw, h:BTN_H, cx, cy:togY + BTN_H / 2, name:CANAL_PULSO };
+
+  const faderY = mom.y + mom.h + BTN_GAP;
+  const faderH = Math.max(120, tog.y - BTN_GAP - faderY);
+  const fader = { x:cx - FADER_TRACK_W / 2, y:faderY, w:FADER_TRACK_W, h:faderH, cx, cy:faderY + faderH / 2, name:CANAL_FADER };
+
+  return { mom, fader, tog, W, H };
+}
+
+// Convierte la coordenada vertical del ratón al valor del fader; debe coincidir
+// con la geometría usada por drawVFader.
+function sliderValFromY(py, sl) {
+  const tw = FADER_TRACK_W;
+  const thumbR   = tw / 2;
+  const trackTop = sl.y + FADER_TOP_PAD;
+  const trackH   = Math.max(tw + 2, sl.h - FADER_TOP_PAD - FADER_BOT_PAD);
+  const travelTop = trackTop + thumbR;
+  const travelBot = trackTop + trackH - thumbR;
+  return clamp01(1 - (py - travelTop) / Math.max(1, travelBot - travelTop));
+}
+
+// ─── Dibujo [editable] ───────────────────────────────────────────────────────
+function drawBg(ctx, W, H) {
+  const g = ctx.createLinearGradient(0, 0, W * 0.4, H);
+  g.addColorStop(0, '#fdf5f8');
+  g.addColorStop(0.5, '#fdfcf5');
+  g.addColorStop(1, '#f2faf6');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+
+// Botón ON/OFF con estado: refleja si la lámpara está encendida o apagada.
+function drawMomentary(ctx, c, on, fam, active) {
+  const lit = on;
+  rrect(ctx, c.x, c.y, c.w, c.h, 10);
+  ctx.fillStyle = lit ? fam.fill : fam.btn_off;
+  ctx.fill();
+  rrect(ctx, c.x, c.y, c.w, c.h, 10);
+  ctx.strokeStyle = lit ? fam.text : fam.track;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.font = '700 16px "Segoe UI", Tahoma, sans-serif';
+  ctx.fillStyle = lit ? '#fff' : fam.btn_txt;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(lit ? 'ON' : 'OFF', c.cx, c.cy - 6);
+
+  ctx.font = '600 9px "Segoe UI", Tahoma, sans-serif';
+  ctx.fillStyle = lit ? '#fff' : fam.btn_txt;
+  ctx.fillText(c.name, c.cx, c.cy + 14);
+}
+
+// Fader vertical 0..1: la pista y los márgenes coinciden con sliderValFromY.
+function drawVFader(ctx, c, val, fam, active) {
+  const tw       = FADER_TRACK_W;
+  const trackTop = c.y + FADER_TOP_PAD;
+  const trackH   = Math.max(tw + 2, c.h - FADER_TOP_PAD - FADER_BOT_PAD);
+  const cx       = c.cx;
+  const thumbR   = tw / 2;
+  const travel   = Math.max(1, trackH - tw);
+  const thumbY   = trackTop + thumbR + (1 - clamp01(val)) * travel;
+  const fillH    = (trackTop + trackH - thumbR) - thumbY;
+
+  rrect(ctx, cx - tw / 2, trackTop, tw, trackH, tw / 2);
+  ctx.fillStyle = fam.dim;
+  ctx.fill();
+
+  if (fillH > 1) {
+    ctx.save();
+    rrect(ctx, cx - tw / 2, trackTop, tw, trackH, tw / 2);
+    ctx.clip();
+    ctx.fillStyle = active ? fam.fill : fam.track;
+    ctx.fillRect(cx - tw / 2, trackTop + trackH - fillH, tw, fillH);
+    ctx.restore();
+  }
+
+  // Línea de referencia en 0.5.
+  ctx.strokeStyle = fam.track;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([2, 2]);
+  ctx.beginPath();
+  ctx.moveTo(cx - tw / 2 + 3, trackTop + trackH / 2);
+  ctx.lineTo(cx + tw / 2 - 3, trackTop + trackH / 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  rrect(ctx, cx - tw / 2, trackTop, tw, trackH, tw / 2);
+  ctx.strokeStyle = fam.track;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, thumbY, thumbR, 0, Math.PI * 2);
+  ctx.fillStyle = fam.fill;
+  ctx.fill();
+  if (active) { ctx.strokeStyle = fam.text; ctx.lineWidth = 2; ctx.stroke(); }
+
+  // Marcas de extremos y lectura numérica junto al pulgar.
+  ctx.font = '600 10px "Segoe UI", Tahoma, sans-serif';
+  ctx.fillStyle = fam.btn_txt;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  ctx.fillText('1', cx, trackTop - 4);
+  ctx.textBaseline = 'top';
+  ctx.fillText('0', cx, trackTop + trackH + 4);
+
+  ctx.font = '600 9px "Segoe UI", Tahoma, sans-serif';
+  ctx.fillStyle = fam.text;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(c.name, cx + tw / 2 + 10, trackTop - 10);
+
+  ctx.font = '700 11px "Segoe UI", Tahoma, sans-serif';
+  ctx.fillStyle = active ? fam.text : fam.btn_txt;
+  ctx.textAlign = 'left';
+  ctx.fillText(val.toFixed(2), cx + tw / 2 + 10, thumbY);
+}
+
+// Botón toggle: emite un pulso breve en cada pulsación y lo destaca visualmente.
+function drawTogglePulse(ctx, c, on, enPulso, fam, active) {
+  rrect(ctx, c.x, c.y, c.w, c.h, 10);
+  ctx.fillStyle = enPulso ? fam.fill : (on ? fam.track : fam.btn_off);
+  ctx.fill();
+  rrect(ctx, c.x, c.y, c.w, c.h, 10);
+  ctx.strokeStyle = enPulso ? fam.text : (on ? fam.fill : fam.track);
+  ctx.lineWidth = enPulso ? 3 : 1.5;
+  ctx.stroke();
+
+  // Indicador de estado del toggle.
+  ctx.beginPath();
+  ctx.arc(c.x + 20, c.cy, 5, 0, Math.PI * 2);
+  ctx.fillStyle = on ? fam.text : fam.track;
+  ctx.fill();
+
+  ctx.font = '700 14px "Segoe UI", Tahoma, sans-serif';
+  ctx.fillStyle = enPulso ? '#fff' : fam.btn_txt;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('TOGGLE', c.cx + 8, c.cy - 6);
+
+  ctx.font = '600 9px "Segoe UI", Tahoma, sans-serif';
+  ctx.fillStyle = enPulso ? '#fff' : fam.btn_txt;
+  ctx.fillText(c.name + (active ? ' · activo' : ''), c.cx + 8, c.cy + 14);
+}
+
+// ─── Interacción con el puntero ──────────────────────────────────────────────
+function pointerDown(px, py, layout) {
+  if (hitRect(px, py, layout.mom) && currentCh[CANAL_MOM] == null) {
+    activeEl = 'mom';
+    momOn = !momOn;
+    clickUntil = performance.now() + PULSE_MS;
+  } else if (hitRect(px, py, layout.fader) && currentCh[CANAL_FADER] == null) {
+    activeEl = 'fader';
+    faderVal = sliderValFromY(py, layout.fader);
+  } else if (hitRect(px, py, layout.tog) && currentCh[CANAL_PULSO] == null) {
+    activeEl = 'tog';
+    togState = !togState;
+    pulseUntil = performance.now() + PULSE_MS;
+  }
+}
+
+function pointerMove(px, py, layout) {
+  if (activeEl === 'fader') faderVal = sliderValFromY(py, layout.fader);
+}
+
+function pointerUp() {
+  activeEl = null;
+}
+
+// Convierte coordenadas CSS del evento a píxeles reales del canvas.
+function getMouse(e) {
+  const r = e.target.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * e.target.width / r.width,
+           y: (e.clientY - r.top)  * e.target.height / r.height };
+}
+
+function runSetup(ctx, canvas) {
+  if (setupDone) return; setupDone = true;
+  canvas.addEventListener('mousedown', e => {
+    const p = getMouse(e);
+    pointerDown(p.x, p.y, getLayout(canvas.width, canvas.height));
+  });
+  canvas.addEventListener('mousemove', e => {
+    const p = getMouse(e);
+    pointerMove(p.x, p.y, getLayout(canvas.width, canvas.height));
+  });
+  canvas.addEventListener('mouseup',   () => pointerUp());
+  canvas.addEventListener('mouseleave',() => pointerUp());
+}
+
+// ─── Dibujo y sincronización de un fotograma ─────────────────────────────────
+function runDraw(ctx, canvas, channels) {
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const layout = getLayout(W, H);
+  currentCh = channels || {};
+
+  // Lee el puntero que envía TD. td_lselect marca la pulsación; td_u y td_v
+  // contienen la posición normalizada.
+  const tdSel = channels.td_lselect ?? 0;
+  const tdU   = channels.td_u ?? -1;
+  const tdV   = channels.td_v ?? -1;
+  if (tdU >= 0 && tdV >= 0) {
+    const px = tdU * W, py = (1 - tdV) * H;
+    if      (tdSel >= 0.5 && prevTdSelect < 0.5) pointerDown(px, py, layout);
+    else if (tdSel >= 0.5)                        pointerMove(px, py, layout);
+    else if (prevTdSelect >= 0.5)                 pointerUp();
+  }
+  prevTdSelect = tdSel;
+
+  // El estado real guardado en TD (td_lampara) prevalece sobre el valor local.
+  if (currentCh.td_lampara != null)   momOn    = currentCh.td_lampara >= 0.5;
+  if (currentCh[CANAL_FADER] != null) faderVal = clamp01(currentCh[CANAL_FADER]);
+  // M1, M2 y T1 son solo de salida: no se leen de vuelta para evitar realimentación.
+
+  drawBg(ctx, W, H);
+  drawMomentary(ctx, layout.mom, momOn, ROSE, activeEl === 'mom');
+  drawVFader(ctx, layout.fader, faderVal, AMBER, activeEl === 'fader');
+  drawTogglePulse(ctx, layout.tog, togState, performance.now() < pulseUntil, TEAL, activeEl === 'tog');
+
+  // Valores enviados a TD: M1 (estado), M2 (pulso ON/OFF), S1 (0..1), T1 (pulso toggle).
+  const next = {};
+  next[CANAL_MOM]   = momOn ? 1 : 0;
+  next[CANAL_CLICK] = performance.now() < clickUntil ? 1 : 0;
+  next[CANAL_FADER] = faderVal;
+  next[CANAL_PULSO] = performance.now() < pulseUntil ? 1 : 0;
+  Output.clear();
+  Output.setAll(next);
+}
+
+// ─── Bucle principal [no modificar] ──────────────────────────────────────────
+(() => {
+  const canvas = document.getElementById('canvas');
+  const ctx    = canvas.getContext('2d');
+  let lastResX = null, lastResY = null;
+
+  function applyResolution(w, h) {
+    // Cambia la resolución interna y visual del canvas y configura sus eventos.
+    canvas.width  = w; canvas.height = h;
+    canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
+    lastResX = w; lastResY = h;
+    runSetup(ctx, canvas);
+  }
+
+  applyResolution(1280, 720);
+
+  function loop() {
+    // Lee los canales entrantes, aplica cambios de resolución, dibuja y envía
+    // los valores actualizados a TD en cada fotograma.
+    const channels = window._tdInput || {};
+    const resX = channels.td_resX, resY = channels.td_resY;
+    if (resX && resY && (resX !== lastResX || resY !== lastResY))
+      applyResolution(resX, resY);
+
+    runDraw(ctx, canvas, channels);
+    Output._flush();
+    requestAnimationFrame(loop);
+  }
+
+  requestAnimationFrame(loop);
+})();
+
+</script>
+</body>
+</html>

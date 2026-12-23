@@ -1,21 +1,22 @@
-# CLAUDE.md — VIBE-Controller Basic
+# AGENT.md — VIBE-Controller Basic (adaptación local)
 
-## Project
+## Proyecto
 
-Lightweight HTML Canvas UI component library for TouchDesigner.
-Edit HTML files and reload in TouchDesigner. No build system.
+Biblioteca ligera de interfaces HTML Canvas para TouchDesigner.
+Se editan los archivos HTML y se recarga en TouchDesigner; no hay sistema de build.
+Los comentarios y la documentación nueva del repo son en **español** (ver `AGENTS.md` en la raíz).
 
-Directory layout:
+Estructura:
 
-- `UI/` — interface HTML files (the actual UIs loaded by TouchDesigner)
+- `UI/` — archivos HTML cargados por `webrender1` dentro de `componentes/principal.toe`
 
-Key files:
+Archivos reales:
 
-- `UI/VC-basic.html` — default working interface; use it as the starting example when creating a new interface
+- `UI/mando_base.html` — **plantilla base, no editar**: copia limpia del diseño estándar con comentarios en español y bloque de comunicación con `Output` robusto (anti-backoff). Es el punto de partida para cualquier interfaz nueva.
+- `UI/mando_danza.html` — interfaz activa cargada en `principal.toe`; se puede modificar libremente sin afectar a la base.
+- `UI/mando_rufina.html` — variante con el mismo bloque de comunicación robusto (etiqueta de error `[mando_rufina]`); conserva su distribución propia de 16 columnas.
 
-**Your objective is to create `UI/VC-basic-xxx.html` type files**
-
-**With xxx replaced by the name of the new theme**
+**Objetivo al crear una interfaz nueva:** copiar `UI/mando_base.html` a `UI/mando-<nombre>.html`, cambiar la etiqueta del `console.error` y conservar intacto su bloque de comunicación con TD.
 
 ---
 
@@ -23,13 +24,13 @@ Key files:
 
 Every interface file has two clearly separated sections:
 
-- **Immutable** — TD communication protocol (`_tdPush` input, POST to port 9980 output), `Output` module, pointer handlers, `runDraw()`. Do not touch.
-- **Editable** — layout constants, label arrays, color families, control counts, draw calls.
+- **Inmutable** — protocolo de comunicación con TD (`_tdPush` de entrada, POST al puerto 9980), módulo `Output`, manejadores de puntero y `runDraw()`. **No tocar salvo para copiar el bloque actualizado de `UI/mando_base.html`**.
+- **Editable** — constantes de distribución, etiquetas, familias de color, cantidad de controles y llamadas de dibujo.
 
-Key architectural pieces:
+Piezas clave:
 
-- `getLayout(W, H)` — pure function returning pixel rects/circles for all controls; called every frame
-- `Output.setAll({...})` + `Output._flush()` — called at end of each frame to send values to TD
+- `getLayout(W, H)` — función pura que devuelve rectángulos/círculos en píxeles para todos los controles; se llama en cada frame
+- `Output.setAll({...})` + `Output._flush()` — se llama al final de cada frame para enviar valores a TD; **deduplica por cadena, coalesce envíos en vuelo (`_inFlight`) y aplica backoff exponencial ante fallos** (ver sección local más abajo)
 - `pointerDown/Move/Up` — unified handler for both DOM mouse and TD pointer input
 - `KNOB_SENS = 150` — pixels of drag for full [0,1] sweep
 - `sliderValFromY(py, sl)` — maps pointer Y to VFader value (must match draw geometry)
@@ -99,7 +100,7 @@ Slider rules:
 
 ## TD ↔ Interface Protocol
 
-**Interface → TD:** `Output` module POSTs JSON to `http://localhost:9980/output` on every frame where values changed (string-comparison deduplication).
+**Interfaz → TD:** el módulo `Output` hace POST de JSON a `http://localhost:9980/output` solo cuando los valores cambian (deduplicación por comparación de cadena), con un único `fetch` en vuelo y reintento con backoff.
 
 **Output channel names = label names.** Knobs, sliders, momentary and toggle arrays send their values under keys that match the item label exactly (e.g. label `K1` → output key `K1`).
 
@@ -110,6 +111,84 @@ Canvas background is `rgba(0,0,0,0)` — composites transparently over TD's rend
 | `td_resX`, `td_resY`      | Canvas resize (default 1280 × 720)  |
 | `td_u`, `td_v`            | TD pointer position (normalized UV) |
 | `td_lselect`              | TD pointer press (>= 0.5 = down)    |
+| `td_lampara`              | Estado de la lámpara desde `/project1/estado_dispositivos` (0/1), opcional |
+
+---
+
+## Adaptación local: protocolo y latencia (TD 1.5.0)
+
+Esta sección recoge los cambios hechos en `componentes/principal.toe` y en el bloque de comunicación de `UI/mando_base.html` para que los mandos respondan sin saltos (~30 ms de ciclo completo). **Son requisitos del proyecto actual; no los reviertas.**
+
+### Bloque `Output` obligatorio en los HTML
+
+Copiar tal cual de `UI/mando_base.html` (cambiando la etiqueta del `console.error` por el nombre del archivo):
+
+```js
+const TD_OUTPUT_URL = 'http://localhost:9980/output';
+window._tdInput = {};
+window._tdPush = function(channels) { window._tdInput = channels; };
+
+const Output = (() => {
+  let _values = {}, _last = '';
+  let _inFlight = false, _retryAt = 0, _retryDelay = 500, _errorReported = false;
+  return {
+    set(k, v)   { _values[k] = v; },
+    setAll(obj) { Object.assign(_values, obj); },
+    clear()     { _values = {}; },
+    _flush() {
+      const s = JSON.stringify(_values);
+      if (s === _last || _inFlight || Date.now() < _retryAt) return;
+      _inFlight = true;
+      fetch(TD_OUTPUT_URL, { method:'POST', headers:{'Content-Type':'text/plain'}, body:s })
+        .then(response => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          _last = s;
+          _retryDelay = 500;
+          _errorReported = false;
+        })
+        .catch(error => {
+          _retryAt = Date.now() + _retryDelay;
+          _retryDelay = Math.min(_retryDelay * 2, 5000);
+          if (!_errorReported) {
+            console.error('[mando_base] No se pudieron enviar los controles a TouchDesigner:', error);
+            _errorReported = true;
+          }
+        })
+        .finally(() => { _inFlight = false; });
+    }
+  };
+})();
+```
+
+`_inFlight` evita acumular peticiones; `_retryAt`/`_retryDelay` (500 → 1000 → 2000 → 5000 ms) evitan saturar TD si el servidor falla. **Ojo:** si aparecen saltos de ~500/1000/2000 ms al arrastrar un fader, significa que los `fetch` están fallando (normalmente por CORS), no que `select1` vaya lento.
+
+### Lado TouchDesigner (no editable desde el HTML)
+
+En `componentes/principal.toe`, dentro de `/project1/VIBE_CONTROLER_BASIC`:
+
+- `webserver1_callbacks`: las cabeceras CORS deben ir como **claves de primer nivel** de `response` en los bloques `OPTIONS` (204) y `POST` (200), además del `response['headers']` original:
+  ```python
+  response['Access-Control-Allow-Origin'] = '*'
+  response['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+  response['Access-Control-Allow-Headers'] = 'Content-Type'
+  ```
+  TD 1.5.0 serializa `response['headers']` como una cabecera literal `headers: {...}` y **no emite `Access-Control-Allow-Origin`**; sin las claves de primer nivel, el navegador rechaza el `fetch` y el HTML entra en el backoff indicado arriba.
+- `webrender1`: `url = 'mandos/UI/mando_danza.html'` (interfaz activa; se cambia con el parámetro *UI HTML Source*), `maxrenderrate = 30`, `numbuffers = 5`, `active = True`.
+- `execute1.onFrameEnd`: solo llama a `webrender1.executeJavaScript('window._tdPush(...)')` cuando cambian `td_resX`, `td_resY`, `td_lselect`, `td_u`, `td_v` o `td_lampara` (estado de `/project1/estado_dispositivos`); usa `last.get(...)` en la comparación para tolerar caches antiguas; `u`/`v` se redondean a 4 decimales, `lselect` se normaliza a `0.0`/`1.0`, y el movimiento del puntero se limita a ~30 Hz (1 de cada 2 frames) para igualar al Web Render. Clics, cambios de resolución y el primer envío van sin retardo. Guarda su cache en `me.storage` bajo `td_push_last`, `td_push_frame`, `td_push_count`.
+- **No dejar objetos no serializables en `.storage`** (`TextIOWrapper`, `run`, referencias a OP): TD serializa el storage al hacer `project.save()` y emite el warning `cannot pickle ...`. Usar variables locales o limpiar las claves antes de guardar.
+
+Presupuesto medido: `fetch` → callback ~2–18 ms, `_tdPush` → `POST` ~30 ms, `POST` → `table_output` → `datto1` → `out2` → `select1` ~14 ms (mismo frame que `out2`).
+
+### Mandos con estado de dispositivo (patrón sin bucles)
+
+En `UI/mando_danza.html`, el botón ON/OFF separa **estado** y **acción** para que el estado real devuelto por Zigbee (`td_lampara`) no reenvíe comandos a TD:
+
+- `M1`: estado del botón (reflejo de `td_lampara`), **no se usa como disparador** en `enrutador_callbacks`.
+- `M2`: pulso de ~120 ms generado **solo al hacer clic**; TD decide `lampara/on` o `lampara/off` según `/project1/estado_dispositivos`.
+- `T1`: pulso de ~120 ms que dispara `lampara/toggle` por flanco de subida.
+- `S1`: fader 0..1.
+
+No leer `M1`/`M2`/`T1` de vuelta desde TD en el HTML: son salidas y provocarían realimentación.
 
 ---
 

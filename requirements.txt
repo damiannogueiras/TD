@@ -2,3 +2,5 @@ mediapipe
 python-osc
 zigpy
 bellows
+pyserial
+python-dotenv

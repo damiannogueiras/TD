@@ -54,11 +54,12 @@ Zigbee devices (currently a lamp) are another control path for TD. The Zigbee co
 - Coordinator: Sonoff dongle (EFR32) with `bellows` + `zigpy`. Config in both `config.py` and `lampara.py`: `PUERTO=/dev/cu.usbserial-3130`, `CANAL=15`, `BASE_DATOS=zigbee.db` (run commands from the repo root so both programs share the same network DB), `CLUSTER_ONOFF=0x0006`. The lamp is found by NWK address `0xFF47`.
 - Pairing: `python scripts/zigbee/config.py pair` opens the network for 120 s (`--segundos` to change it); `devices` lists paired devices; `on|off|toggle --dispositivo 0x1234` sends test commands (IEEE, NWK, manufacturer or model).
 - `lampara.py`: keeps the connection open, does **not** form a new network, requires an interactive terminal and an already paired device in `zigbee.db`. Local keys: `1` on, `2` toggle, `0` off, `q` quit. Keep the process open while using OSC.
-- Bidirectional OSC uses **different ports**: TD sends to `127.0.0.1:7001` (OSC Out DAT) and receives on `127.0.0.1:7000` (OSC In DAT). Unlike the streamers, which only send to 7000.
-- TD → `lampara.py` (UDP `7001`): `/lampara` with string `a` (on), `s` (toggle), `d` (off); or `/lampara/ka`, `/lampara/ks`, `/lampara/kd` with numeric `1` (`0` is ignored).
-- `lampara.py` → TD (UDP `7000`): `/lampara` with `1`/`2`/`0` reports a local key press (do not forward it back into the same command handler); `/lampara/estado` with `1`/`0` reports the real `on_off` attribute read after each command.
-- `osc_test.py` listens on `127.0.0.1:7001` to inspect messages without opening TD. Use it instead of the OSC Out DAT, never at the same time (same port).
-- Pose control in `proyectos/osc_lampara.toe`: `scripts/pipe/pipe_pose.py` sends `/pose/mano_derecha_estirada` to port 7000; `pose_toggle` (Script CHOP) turns its rising edge into a single `lampara/ks = 1` pulse sent to port 7001 (toggle). The same Script CHOP preserves the `ka`/`ks`/`kd` keyboard channels from `keyboardin1`.
+- Bidirectional OSC uses **different ports**: TD receives on `127.0.0.1:10000` (`oscinTD`) and sends to `127.0.0.1:10001` (`oscoutZigbee`), where `lampara.py` listens. This is the central-node setup in `componentes/principal.toe` (the old 7000/7001 ports are only in `scripts/zigbee/samples/`).
+- TD → `lampara.py` (UDP `10001`): only `/lampara/on`, `/lampara/toggle`, `/lampara/off` with numeric `1` (`0` is ignored).
+- `lampara.py` → TD (UDP `10000`): `/lampara/estado` with `1`/`0` reports the real `on_off` attribute read after each command (including local key presses).
+- State in TD: `tableDAT` `/project1/estado_dispositivos` (one row per device, columns `dispositivo`, `on_off`, `origen`), updated by `enrutador_callbacks` on `/lampara/estado` edges and optimistically on outgoing commands; `execute1` pushes `td_lampara` to the HTML mando so the ON/OFF button mirrors real state without echoing commands back.
+- `osc_test.py` listens on `127.0.0.1:7001` (old sample port, not used with `principal.toe`).
+- Pose/HTML/keyboard control in `componentes/principal.toe`: `scripts/pipe/pipe_pose.py` sends `/pose/mano_derecha_estirada` to port 10000; `enrutador` (Script CHOP) + `enrutador_callbacks` detect rising edges from pose and `T1`, and `M2` from the HTML ON/OFF button, emitting single-frame pulses named directly `lampara/on`, `lampara/toggle`, `lampara/off` via `rename1` (pass-through) into `oscoutZigbee` (10001). `oscoutTD` is disconnected.
 - `ha_api.py`: alternative control via Home Assistant (entity `light.switch_hall`), with `HA_URL`/`HA_TOKEN` in a `.env` next to the script; actions `on`, `off`, `devices`. Needs `websockets`.
 
 ## OSC protocol (pipe_*.py, yolo_*.py and zigbee/lampara.py → TD, port 7000)
@@ -75,8 +76,8 @@ Zigbee devices (currently a lamp) are another control path for TD. The Zigbee co
 - `/objeto/{clase}/coordenadas` — `[x_norm, y_norm, confianza]` (from `yolo_test.py`)
 
 **Zigbee routes:**
-- TD → `lampara.py` (UDP `7001`): `/lampara` with `a` | `s` | `d`, or `/lampara/ka` | `/lampara/ks` | `/lampara/kd` with `1`
-- `lampara.py` → TD (UDP `7000`): `/lampara` with `1` | `2` | `0` (local key), `/lampara/estado` with `1` | `0` (real OnOff state)
+- TD → `lampara.py` (UDP `10001`): `/lampara/on` | `/lampara/toggle` | `/lampara/off` with `1`
+- `lampara.py` → TD (UDP `10000`): `/lampara/estado` with `1` | `0` (real OnOff state)
 
 ## Binary assets
 
